@@ -1,8 +1,8 @@
 # Event-Driven Order Processing Platform
 
-Order and Inventory services (Payment and Notification come in later phases) coordinating through Kafka with a transactional outbox. Java 21, Spring Boot 4.1, Kafka (KRaft), PostgreSQL.
+Order, Inventory, Payment and Notification services coordinating through Kafka with a transactional outbox. Java 21, Spring Boot 4.1, Kafka (KRaft), PostgreSQL.
 
-Status: Phases 1-3 verified (outbox, broker-outage test, idempotent inventory and payment consumers; 9 tests green). Phase 4 (orchestrated saga) verified. Phase 5 (DLQ + replay) verified. Phase 6 (tracing, metrics, Grafana) verified. Notification service and end-to-end smoke script written, not yet run. Design: [docs/](docs/00-requirements.md), [roadmap](docs/ROADMAP.md).
+Status: all phases built and verified on a laptop: outbox, idempotent consumers, orchestrated saga with compensation and timeout sweeper, DLQ with replay, tracing and metrics, failure injection, load test. Design: [docs/](docs/00-requirements.md), [decisions](docs/adr), [roadmap](docs/ROADMAP.md).
 
 ## Run (Java 21, Maven, Docker)
 
@@ -47,3 +47,27 @@ mvn -pl notification-service spring-boot:run
 ```
 
 The smoke script places a normal order (expects CONFIRMED, stock sold, customer notified), an order whose payment is declined (expects CANCELLED, stock released, customer notified), and a repeated request with the same `Idempotency-Key` (expects the same order back).
+
+## Failure injection and load test
+
+```
+./scripts/chaos.sh 300 inventory-service   # kill -9 one service mid-flight, restart it, reconcile
+./scripts/load.sh 200 60                   # k6 at 200 orders/s for 60 s, wait for the saga, reconcile
+```
+
+Both finish with `scripts/reconcile.sh`, which checks nine cross-database invariants (no confirmed order without a charge, committed stock and a notification; no cancelled order that was charged, still holds stock or lacks a notification; no stuck orders; stock adds up). `load.sh` needs k6 (`brew install k6`).
+
+### Results (one MacBook Pro running 4 JVMs, Postgres, Kafka and k6; empty database before each run)
+
+200 orders/s for 60 s, 12,000 orders, 10% declined at payment:
+
+| Outbox relay | End-to-end rate | Time to finish after k6 stopped | k6 p95 (HTTP accept) | Reconcile |
+|---|---|---|---|---|
+| One send, then wait for its ack | 39.1 orders/s | 246 s | 13.6 ms | PASS |
+| Whole batch sent, then wait ([ADR 0006](docs/adr/0006-batch-outbox-relay-sends.md)) | 198.2 orders/s | 0.2 s | 5.7 ms | PASS |
+
+End-to-end rate is orders created divided by the time until the last one reached CONFIRMED or CANCELLED. The k6 latency only covers the HTTP request that accepts the order, so it says nothing about saga speed.
+
+What the numbers do not show: the ceiling. At 200 orders/s the system kept up, so the true limit is higher and untested. It is one laptop, not a production-sized setup.
+
+Tuning that did not help, measured and reverted: six consumer threads per service (slower: 25.4 orders/s, with the API starved). A 10-minute saga step timeout made no difference once the relay was the known bottleneck. Earlier runs on a busy machine (other containers running, large database) gave 19 to 25 orders/s, so close other workloads before benchmarking.
