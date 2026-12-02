@@ -1,7 +1,9 @@
 package com.shubhoom.orders.common;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.slf4j.Logger;
@@ -61,16 +63,21 @@ public class OutboxRelay {
                 .query((rs, i) -> new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5)))
                 .list();
 
+        // Send the batch, then wait: one idempotent producer keeps same-key records in order.
+        List<CompletableFuture<?>> sends = new ArrayList<>(rows.size());
         for (Row r : rows) {
-            try {
-                ProducerRecord<String, String> record = new ProducerRecord<>(r.topic(), r.key(), r.value());
-                if (r.traceId() != null) {
-                    record.headers().add(Trace.KEY, r.traceId().getBytes(StandardCharsets.UTF_8));
-                }
-                kafka.send(record).get(10, TimeUnit.SECONDS);
-            } catch (Exception e) {
-                throw new IllegalStateException("publish failed for outbox row " + r.id(), e);
+            ProducerRecord<String, String> record = new ProducerRecord<>(r.topic(), r.key(), r.value());
+            if (r.traceId() != null) {
+                record.headers().add(Trace.KEY, r.traceId().getBytes(StandardCharsets.UTF_8));
             }
+            sends.add(kafka.send(record));
+        }
+        try {
+            for (CompletableFuture<?> f : sends) {
+                f.get(10, TimeUnit.SECONDS);
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException("publish failed for outbox batch", e);
         }
         if (!rows.isEmpty()) {
             jdbc.sql("UPDATE outbox SET published_at = now() WHERE id IN (:ids)")
