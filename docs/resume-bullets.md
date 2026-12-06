@@ -5,7 +5,7 @@ Every number below comes from a run on one MacBook Pro (Java 21, Spring Boot 4.1
 ## Bullets
 
 - Designed an event-driven order platform (Java 21, Spring Boot, Kafka, PostgreSQL) with four services and an orchestrated saga: inventory reservation, payment, compensation on decline, a timeout sweeper, and a dead-letter queue with replay.
-- Built delivery guarantees without distributed transactions: a transactional outbox with a polling relay, and idempotent consumers using an inbox table and unique constraints. Killed services with `kill -9` mid-flight and checked nine cross-database invariants afterward, with zero violations.
+- Built delivery guarantees without distributed transactions: a transactional outbox with a polling relay, and idempotent consumers using an inbox table and unique constraints. Killed services with `kill -9` mid-flight and checked nine cross-database invariants afterward, with zero violations (run before the relay change below).
 - Raised end-to-end saga throughput from 39 to 198 orders/s (12,000 orders, 10% declined) on one laptop. Found the cause with a backlog sampler (a single-threaded relay waiting on each send) and fixed it by batching sends, with all invariants still passing.
 
 ## How each was measured
@@ -16,9 +16,9 @@ Every number below comes from a run on one MacBook Pro (Java 21, Spring Boot 4.1
 | 246 s to 0.2 s drain | Same two runs: time between k6 finishing and the last order finishing. |
 | Cause of the limit | `scripts/diag.sh` samples: orders outbox about 19,000 unpublished rows draining at about 70 rows/s, inventory and payment outboxes near 0, connection pool `pending` at 0. |
 | Zero violations | `scripts/reconcile.sh`, nine checks, printed RECONCILE PASS on both runs. |
-| Kill tests | `scripts/chaos.sh` ended in RECONCILE PASS after killing inventory, payment and order services. The order-service run only accepted 179 orders, so rerun it with all services healthy before quoting a count. |
+| Kill tests | `scripts/chaos.sh` ended in RECONCILE PASS after killing the inventory, payment and order services. These runs used the earlier per-message relay. After the batched relay went in, the kill test was started for the payment service but its result was not recorded, so it is not claimed. |
 
-Do not claim: a production throughput figure (this is one laptop), the k6 p95 as saga latency (it measures the HTTP accept only), or a limit of 198 orders/s (that was the offered rate; the real ceiling was not found).
+Do not claim: that the kill tests were rerun against the batched relay, a production throughput figure (this is one laptop), the k6 p95 as saga latency (it measures the HTTP accept only), or a limit of 198 orders/s (that was the offered rate; the real ceiling was not found).
 
 ## Interview questions
 
